@@ -1,0 +1,9 @@
+.env
+compose.override.yaml
+sites.txt
+config/nginx/sites/*
+!config/nginx/sites/.gitkeep
+certs/*
+!certs/.gitkeep
+backups/
+data/

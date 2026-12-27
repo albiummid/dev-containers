@@ -1,0 +1,26 @@
+# Copy to compose.override.yaml — Docker Compose loads it automatically on top of compose.yaml.
+# Use it for personal changes without touching the main file.
+
+services:
+  # Example: bind postgres data to a host folder instead of a named volume
+  # postgres:
+  #   volumes:
+  #     - ./data/postgres:/var/lib/postgresql/data
+
+  # Example: switch MySQL to MariaDB (also set MYSQL_IMAGE=mariadb:11 in .env)
+  # mysql:
+  #   healthcheck:
+  #     test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+
+  # Example: add a new service (give it a profile so it is opt-in)
+  # meilisearch:
+  #   image: getmeili/meilisearch:latest
+  #   profiles: [meilisearch, all]
+  #   networks: [stack]
+  #   environment:
+  #     MEILI_MASTER_KEY: devmasterkey
+  #   ports: ["127.0.0.1:7700:7700"]
+  #   volumes: [meili_data:/meili_data]
+
+# volumes:
+#   meili_data:

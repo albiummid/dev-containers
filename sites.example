@@ -1,0 +1,15 @@
+# Local projects served by nginx over HTTPS. Copied to sites.txt on first ./stack sites.
+# After editing sites.txt run:  ./stack sites   (writes nginx config, cert, hosts file, reloads nginx)
+#
+#   <name>     <target>
+#
+# name   : "shop" becomes https://shop.local  (or write a full name, e.g. shop.test)
+# target : a port on your machine       -> 3000
+#          a container on the devstack network -> myapp:3000
+#          any host:port                -> host.docker.internal:5173
+#
+# Examples (remove the # to enable):
+# shop       3000
+# blog       5173
+# api        8000
+# admin      myadmin:8080

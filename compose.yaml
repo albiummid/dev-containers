@@ -1,0 +1,261 @@
+# devstack — every service is behind a profile; choose them with COMPOSE_PROFILES in .env.
+# Put personal tweaks in compose.override.yaml (auto-loaded, git-ignored).
+# Databases run WITHOUT passwords (trust / empty password). Keep BIND_IP=127.0.0.1.
+
+x-base: &base
+  restart: ${RESTART_POLICY:-unless-stopped}
+  networks: [stack]
+  environment:
+    TZ: ${TZ:-UTC}
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+name: ${COMPOSE_PROJECT_NAME:-devstack}
+
+networks:
+  stack:
+    name: ${STACK_NETWORK:-devstack}
+
+volumes:
+  postgres_data:
+  mysql_data:
+  mongo_data:
+  mongo_config:
+  redis_data:
+  rabbitmq_data:
+  minio_data:
+  rustfs_data:
+  mailpit_data:
+  redisinsight_data:
+
+services:
+  # ------------------------------------------------------------------ databases
+  postgres:
+    <<: *base
+    image: ${POSTGRES_IMAGE:-postgres:17.12-alpine}
+    profiles: [postgres, pgbouncer, all]
+    environment:
+      TZ: ${TZ:-UTC}
+      POSTGRES_USER: ${POSTGRES_USER:-dev}
+      POSTGRES_DB: ${POSTGRES_DB:-app}
+      POSTGRES_HOST_AUTH_METHOD: trust          # no password needed (any password is accepted)
+      POSTGRES_EXTRA_DBS: ${POSTGRES_EXTRA_DBS:-}
+      POSTGRES_EXTENSIONS: ${POSTGRES_EXTENSIONS:-}
+    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
+    ports: ["${BIND_IP:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data   # postgres 18+ needs /var/lib/postgresql instead
+      - ./config/postgres/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./config/postgres/init:/docker-entrypoint-initdb.d:ro
+    shm_size: 256m
+    mem_limit: ${POSTGRES_MEM_LIMIT:-512m}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  pgbouncer:
+    <<: *base
+    image: ${PGBOUNCER_IMAGE:-edoburu/pgbouncer:v1.26.2-p0}
+    profiles: [pgbouncer, all]
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      TZ: ${TZ:-UTC}
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: ${POSTGRES_USER:-dev}
+      DB_PASSWORD: unused                        # only puts the user in pgbouncer's userlist; never checked
+      AUTH_TYPE: trust
+      POOL_MODE: ${PGBOUNCER_POOL_MODE:-transaction}
+      MAX_CLIENT_CONN: ${PGBOUNCER_MAX_CLIENT_CONN:-500}
+      DEFAULT_POOL_SIZE: ${PGBOUNCER_DEFAULT_POOL_SIZE:-20}
+      ADMIN_USERS: ${POSTGRES_USER:-dev}
+    ports: ["${BIND_IP:-127.0.0.1}:${PGBOUNCER_PORT:-6432}:5432"]
+    mem_limit: ${PGBOUNCER_MEM_LIMIT:-64m}
+
+  mysql:
+    <<: *base
+    image: ${MYSQL_IMAGE:-mysql:8.4.13}
+    profiles: [mysql, all]
+    environment:
+      TZ: ${TZ:-UTC}
+      MYSQL_ALLOW_EMPTY_PASSWORD: "yes"          # root has no password
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-app}
+      DEVSTACK_MYSQL_USER: ${MYSQL_USER:-dev}    # created without a password by config/mysql/init
+      MYSQL_EXTRA_DBS: ${MYSQL_EXTRA_DBS:-}
+    ports: ["${BIND_IP:-127.0.0.1}:${MYSQL_PORT:-3306}:3306"]
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./config/mysql/my.cnf:/etc/mysql/conf.d/zz-devstack.cnf:ro
+      - ./config/mysql/init:/docker-entrypoint-initdb.d:ro
+    mem_limit: ${MYSQL_MEM_LIMIT:-768m}
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  mongo:
+    <<: *base
+    image: ${MONGO_IMAGE:-mongo:8.0.40}
+    profiles: [mongo, mongo-express, all]
+    environment:
+      TZ: ${TZ:-UTC}
+      MONGO_INITDB_DATABASE: ${MONGO_DB:-app}    # no root user = auth disabled
+    command: ["mongod", "--config", "/etc/mongod.conf"]
+    ports: ["${BIND_IP:-127.0.0.1}:${MONGO_PORT:-27017}:27017"]
+    volumes:
+      - mongo_data:/data/db
+      - mongo_config:/data/configdb
+      - ./config/mongo/mongod.conf:/etc/mongod.conf:ro
+      - ./config/mongo/init:/docker-entrypoint-initdb.d:ro
+    mem_limit: ${MONGO_MEM_LIMIT:-768m}
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  redis:
+    <<: *base
+    image: ${REDIS_IMAGE:-redis:7.4.12-alpine}
+    profiles: [redis, redisinsight, all]
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
+    ports: ["${BIND_IP:-127.0.0.1}:${REDIS_PORT:-6379}:6379"]
+    volumes:
+      - redis_data:/data
+      - ./config/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+    mem_limit: ${REDIS_MEM_LIMIT:-256m}
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # --------------------------------------------------------------- messaging/IO
+  rabbitmq:
+    <<: *base
+    image: ${RABBITMQ_IMAGE:-rabbitmq:4.4.2-management-alpine}
+    profiles: [rabbitmq, all]
+    hostname: rabbitmq
+    environment:
+      TZ: ${TZ:-UTC}
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-dev}       # AMQP always needs a user + password
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-dev}
+      RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_VHOST:-/}
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${RABBITMQ_PORT:-5672}:5672"
+      - "${BIND_IP:-127.0.0.1}:${RABBITMQ_UI_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+      - ./config/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/90-devstack.conf:ro
+      - ./config/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+    mem_limit: ${RABBITMQ_MEM_LIMIT:-512m}
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  # S3-compatible storage. Both need access keys (S3 signing requires them).
+  minio:
+    <<: *base
+    image: ${MINIO_IMAGE:-pgsty/minio:RELEASE.2026-08-04T00-00-00Z}
+    profiles: [minio, all]
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      TZ: ${TZ:-UTC}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${MINIO_PORT:-9000}:9000"
+      - "${BIND_IP:-127.0.0.1}:${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes: [minio_data:/data]
+    mem_limit: ${MINIO_MEM_LIMIT:-512m}
+
+  rustfs:
+    <<: *base
+    image: ${RUSTFS_IMAGE:-rustfs/rustfs:1.1.0}
+    profiles: [rustfs, all]
+    environment:
+      TZ: ${TZ:-UTC}
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-rustfsadmin}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-rustfsadmin}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${RUSTFS_PORT:-9010}:9000"
+      - "${BIND_IP:-127.0.0.1}:${RUSTFS_CONSOLE_PORT:-9011}:9001"
+    volumes: [rustfs_data:/data]
+    mem_limit: ${RUSTFS_MEM_LIMIT:-512m}
+
+  mailpit:
+    <<: *base
+    image: ${MAILPIT_IMAGE:-axllent/mailpit:v1.35.1}
+    profiles: [mailpit, all]
+    environment:
+      TZ: ${TZ:-UTC}
+      MP_DATABASE: /data/mailpit.db
+      MP_SMTP_AUTH_ACCEPT_ANY: "1"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "1"
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${MAILPIT_SMTP_PORT:-1025}:1025"
+      - "${BIND_IP:-127.0.0.1}:${MAILPIT_UI_PORT:-8025}:8025"
+    volumes: [mailpit_data:/data]
+    mem_limit: 128m
+
+  # ---------------------------------------------------------------------- proxy
+  nginx:
+    <<: *base
+    image: ${NGINX_IMAGE:-nginx:1.30.9-alpine}
+    profiles: [nginx, all]
+    environment:
+      TZ: ${TZ:-UTC}
+      DEV_DOMAIN: ${DEV_DOMAIN:-devstack.local}
+      APP_UPSTREAM: ${APP_UPSTREAM:-host.docker.internal:3000}
+      API_UPSTREAM: ${API_UPSTREAM:-host.docker.internal:8000}
+      NGINX_ENVSUBST_FILTER: "^(DEV_DOMAIN|APP_UPSTREAM|API_UPSTREAM)$$"
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${NGINX_HTTP_PORT:-80}:80"
+      - "${BIND_IP:-127.0.0.1}:${NGINX_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./config/nginx/templates:/etc/nginx/templates:ro
+      - ./config/nginx/sites:/etc/nginx/sites:ro     # generated from sites.txt by ./stack sites
+      - ./certs:/etc/nginx/certs:ro
+    mem_limit: 64m
+    healthcheck:
+      test: ["CMD-SHELL", "nginx -t -q || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # ------------------------------------------------------------------ admin UIs
+  mongo-express:
+    <<: *base
+    image: ${MONGO_EXPRESS_IMAGE:-mongo-express:1.0.2-20-alpine3.19}
+    profiles: [mongo-express, all]
+    depends_on:
+      mongo: { condition: service_healthy }
+    environment:
+      TZ: ${TZ:-UTC}
+      ME_CONFIG_MONGODB_URL: mongodb://mongo:27017/
+      ME_CONFIG_BASICAUTH: "false"
+    ports: ["${BIND_IP:-127.0.0.1}:${MONGO_EXPRESS_PORT:-8081}:8081"]
+    mem_limit: 128m
+
+  redisinsight:
+    <<: *base
+    image: ${REDISINSIGHT_IMAGE:-redis/redisinsight:3.12.0}
+    profiles: [redisinsight, all]
+    ports: ["${BIND_IP:-127.0.0.1}:${REDISINSIGHT_PORT:-5540}:5540"]
+    volumes: [redisinsight_data:/data]
+    mem_limit: 256m
